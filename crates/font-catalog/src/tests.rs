@@ -28,12 +28,26 @@ struct Spec {
     italic: bool,
     fs_type: u16,
     /// Named instances: style and `wght`; the font gets a `wght` axis from 100 to 900, default 400.
-    instances: Vec<(&'static str, f64)>,
+    instances: Vec<(&'static str, f64, Option<&'static str>)>,
+    variations_ps_prefix: Option<&'static str>,
     outlines: bool,
 }
 
 fn spec(family: &'static str, style: &'static str, weight: u16) -> Spec {
-    Spec { family, style, legacy: None, ja: None, legacy_ja: None, weight, width: 5, italic: false, fs_type: 0, instances: vec![], outlines: true }
+    Spec {
+        family,
+        style,
+        legacy: None,
+        ja: None,
+        legacy_ja: None,
+        weight,
+        width: 5,
+        italic: false,
+        fs_type: 0,
+        instances: vec![],
+        variations_ps_prefix: None,
+        outlines: true,
+    }
 }
 
 fn font(s: &Spec) -> Vec<u8> {
@@ -54,6 +68,9 @@ fn font(s: &Spec) -> Vec<u8> {
     }
     add(0x409, 4, format!("{} {}", s.family, s.style));
     add(0x409, 6, ps);
+    if let Some(prefix) = s.variations_ps_prefix {
+        add(0x409, 25, prefix.into());
+    }
     if let Some(ja) = s.ja {
         add(0x411, if s.legacy.is_some() { 16 } else { 1 }, ja.into());
     }
@@ -61,13 +78,18 @@ fn font(s: &Spec) -> Vec<u8> {
         add(0x411, 1, ja.into());
     }
     let mut instances = Vec::new();
-    for (next_id, (style, wght)) in (256..).zip(&s.instances) {
+    for (next_id, (style, wght, postscript)) in (256..).zip(&s.instances) {
         add(0x409, next_id, (*style).into());
+        let ps_id = postscript.map(|text| {
+            let id = next_id + 100;
+            add(0x409, id, text.into());
+            NameId::new(id)
+        });
         instances.push(InstanceRecord {
             subfamily_name_id: NameId::new(next_id),
             flags: 0,
             coordinates: vec![Fixed::from_f64(*wght)],
-            post_script_name_id: None,
+            post_script_name_id: ps_id,
         });
     }
     records.sort_by_key(|r| (r.platform_id, r.encoding_id, r.language_id, r.name_id));
@@ -219,7 +241,10 @@ fn system(root: &Path) -> Arc<Catalog> {
     );
     write(
         &root.join("home/.local/share/fonts/Variable.ttf"),
-        font(&Spec { instances: vec![("Regular", 400.0), ("Thin", 100.0), ("Black", 900.0)], ..spec("Test Variable", "Regular", 400) }),
+        font(&Spec {
+            instances: vec![("Regular", 400.0, None), ("Thin", 100.0, None), ("Black", 900.0, None)],
+            ..spec("Test Variable", "Regular", 400)
+        }),
     );
     write(&root.join("home/.local/share/craft-fonts/Store/StoreFace.ttf"), font(&spec("Store Face", "Regular", 400)));
     let service = root.join("service/.hidden/f1");
@@ -257,6 +282,42 @@ fn lookup_by_every_name_kind() {
     assert_eq!(cat.styles("Test Variable").len(), 3);
     assert_eq!(found("Missing Family", "Regular"), None);
     assert_eq!(cat.by_postscript_name("Missing-Regular"), None);
+}
+
+#[test]
+fn named_instance_resolves_by_display_name_with_a_different_postscript_prefix() {
+    let root = temp("instance-display-name");
+    let bytes = font(&Spec {
+        instances: vec![("Semi Bold", 600.0, None)],
+        variations_ps_prefix: Some("PublisherVariable"),
+        ..spec("Test Variable", "Regular", 400)
+    });
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false);
+    catalog.add_bytes(bytes, Source::User, &Limits::default()).unwrap();
+    let (instance, matched) = catalog.resolve("Test Variable Semi Bold", "Regular").unwrap();
+    assert_eq!(matched, Match::Exact);
+    assert_eq!(instance.variations, [(*b"wght", 600.0)]);
+    assert!(catalog.by_postscript_name("PublisherVariable-SemiBold").is_some());
+    assert!(catalog.by_postscript_name("Test Variable Semi Bold").is_none());
+
+    // The synthesized name only fills a gap. A font's actual full name still wins.
+    let actual = font(&spec("Test Variable Semi", "Bold", 700));
+    catalog.add_bytes(actual, Source::User, &Limits::default()).unwrap();
+    let (face, matched) = catalog.resolve("Test Variable Semi Bold", "Regular").unwrap();
+    assert_eq!(matched, Match::Exact);
+    assert_eq!(face.family, "Test Variable Semi");
+    assert!(face.variations.is_empty());
+}
+
+#[test]
+fn named_default_instance_keeps_its_explicit_postscript_name() {
+    let root = temp("instance-default-postscript");
+    let bytes = font(&Spec { instances: vec![("Regular", 400.0, Some("PublisherDefaultInstance"))], ..spec("Test Variable", "Regular", 400) });
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false);
+    catalog.add_bytes(bytes, Source::User, &Limits::default()).unwrap();
+    let default = catalog.by_postscript_name("PublisherDefaultInstance").unwrap();
+    assert_eq!(default, catalog.resolve("Test Variable", "Regular").unwrap().0);
+    assert_eq!(catalog.styles("Test Variable").len(), 1);
 }
 
 #[test]

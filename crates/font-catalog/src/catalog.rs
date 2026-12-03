@@ -119,6 +119,7 @@ enum Alias {
     Legacy(usize, String),
     /// A full or PostScript name: this face.
     Face(usize),
+    Instance(usize),
 }
 
 /// One state of the catalog: what lookups read while a scan builds the next one.
@@ -202,6 +203,9 @@ impl Index {
             for k in f.keys.full_names.iter().chain(&f.keys.postscript) {
                 aliases.entry(k.clone()).or_default().push(Alias::Face(i));
             }
+            for k in &f.keys.instance_names {
+                aliases.entry(k.clone()).or_default().push(Alias::Instance(i));
+            }
             for k in &f.keys.postscript {
                 postscript.entry(k.clone()).or_insert(i);
             }
@@ -283,8 +287,14 @@ impl Index {
             let faces: Vec<usize> = legacy.iter().map(|(i, _)| *i).collect();
             return self.pick_style(&faces, style).map(|(i, _)| (i, Match::NearestStyle));
         }
-        aliases.iter().find_map(|a| match a {
+        if let Some(exact) = aliases.iter().find_map(|a| match a {
             Alias::Face(i) => Some((*i, Match::Exact)),
+            _ => None,
+        }) {
+            return Some(exact);
+        }
+        aliases.iter().find_map(|a| match a {
+            Alias::Instance(i) => Some((*i, Match::Exact)),
             _ => None,
         })
     }
