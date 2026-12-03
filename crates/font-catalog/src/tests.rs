@@ -299,6 +299,8 @@ fn named_instance_resolves_by_display_name_with_a_different_postscript_prefix() 
     assert_eq!(instance.variations, [(*b"wght", 600.0)]);
     assert!(catalog.by_postscript_name("PublisherVariable-SemiBold").is_some());
     assert!(catalog.by_postscript_name("Test Variable Semi Bold").is_none());
+    let loaded = catalog.load_family("Test Variable Semi Bold");
+    assert!(loaded.iter().any(|face| face.info == instance));
 
     // The synthesized name only fills a gap. A font's actual full name still wins.
     let actual = font(&spec("Test Variable Semi", "Bold", 700));
@@ -318,6 +320,9 @@ fn named_default_instance_keeps_its_explicit_postscript_name() {
     let default = catalog.by_postscript_name("PublisherDefaultInstance").unwrap();
     assert_eq!(default, catalog.resolve("Test Variable", "Regular").unwrap().0);
     assert_eq!(catalog.styles("Test Variable").len(), 1);
+    let loaded = catalog.load_family("PublisherDefaultInstance");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].info, default);
 }
 
 #[test]
