@@ -135,6 +135,7 @@ pub(crate) struct Keys {
     /// Legacy family and style pairs (`Hiragino Sans W3` / `Regular`), per language record.
     pub legacy: Vec<(String, String)>,
     pub full_names: Vec<String>,
+    pub instance_names: Vec<String>,
     pub postscript: Vec<String>,
 }
 
@@ -360,7 +361,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         source,
         blob: None,
     };
-    let mut keys = Keys { families, styles, legacy, full_names, postscript };
+    let mut keys = Keys { families, styles, legacy, full_names, instance_names: vec![], postscript };
     let instances = named_instances(font, &info, &mut keys);
     std::iter::once(Face { info, keys }).chain(instances).collect()
 }
@@ -388,28 +389,32 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         }
         let Some(style) = name(font, &[inst.subfamily_name_id()]) else { continue };
         let ns = norm(&style);
-        if ns.is_empty() || taken.contains(&ns) {
+        let is_default = coords.iter().zip(&defaults).all(|(c, d)| (c - d).abs() < 1e-3);
+        if ns.is_empty() || (!is_default && taken.contains(&ns)) {
             continue;
         }
         let ps_default = format!("{prefix}-{}", style.replace(' ', ""));
+        let ps_id = inst.postscript_name_id();
+        let own_ps = ps_id.and_then(|id| name(font, &[id]));
+        let mut postscript: Vec<String> = ps_id.map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
+        postscript.push(norm(&ps_default));
+        postscript.extend(own_ps.as_deref().map(norm));
+        sort_dedup(&mut postscript);
+        // A PostScript prefix can differ from the visible family. Index the display name separately.
+        let display_name = norm(&format!("{} {style}", face.family));
         taken.push(ns.clone());
-        if coords.iter().zip(&defaults).all(|(c, d)| (c - d).abs() < 1e-3) {
+        if is_default {
             keys.styles.push(ns);
-            keys.postscript.push(norm(&ps_default));
+            keys.instance_names.push(display_name);
+            keys.postscript.extend(postscript);
             continue;
         }
         let axis = |tag: &[u8; 4]| tags.iter().zip(&coords).find(|(t, _)| *t == tag).map(|(_, v)| *v);
         let weight = axis(b"wght").map_or_else(|| style_weight(&style), |w| w.clamp(1.0, 1000.0));
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-        let own_ps = inst.postscript_name_id().and_then(|id| name(font, &[id]));
         let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
-        let mut postscript: Vec<String> =
-            inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
-        postscript.push(norm(&ps_default));
-        postscript.extend(own_ps.as_deref().map(norm));
         sort_dedup(&mut styles);
-        sort_dedup(&mut postscript);
         let info = FaceInfo {
             style,
             legacy_family: None,
@@ -422,10 +427,12 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             variations: tags.iter().copied().zip(coords.iter().copied()).collect(),
             ..face.clone()
         };
-        let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
+        let keys =
+            Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], instance_names: vec![display_name], postscript };
         out.push(Face { info, keys });
     }
     sort_dedup(&mut keys.styles);
+    sort_dedup(&mut keys.instance_names);
     sort_dedup(&mut keys.postscript);
     out
 }

@@ -119,6 +119,7 @@ enum Alias {
     Legacy(usize, String),
     /// A full or PostScript name: this face.
     Face(usize),
+    Instance(usize),
 }
 
 /// One state of the catalog: what lookups read while a scan builds the next one.
@@ -202,6 +203,9 @@ impl Index {
             for k in f.keys.full_names.iter().chain(&f.keys.postscript) {
                 aliases.entry(k.clone()).or_default().push(Alias::Face(i));
             }
+            for k in &f.keys.instance_names {
+                aliases.entry(k.clone()).or_default().push(Alias::Instance(i));
+            }
             for k in &f.keys.postscript {
                 postscript.entry(k.clone()).or_insert(i);
             }
@@ -283,10 +287,22 @@ impl Index {
             let faces: Vec<usize> = legacy.iter().map(|(i, _)| *i).collect();
             return self.pick_style(&faces, style).map(|(i, _)| (i, Match::NearestStyle));
         }
-        aliases.iter().find_map(|a| match a {
-            Alias::Face(i) => Some((*i, Match::Exact)),
-            _ => None,
-        })
+        Self::named_face(aliases).map(|i| (i, Match::Exact))
+    }
+
+    fn named_face(aliases: &[Alias]) -> Option<usize> {
+        aliases
+            .iter()
+            .find_map(|alias| match alias {
+                Alias::Face(i) => Some(*i),
+                _ => None,
+            })
+            .or_else(|| {
+                aliases.iter().find_map(|alias| match alias {
+                    Alias::Instance(i) => Some(*i),
+                    _ => None,
+                })
+            })
     }
 
     /// The face of `faces` (one family) in `style`: by its style name, then by any other name of
@@ -877,12 +893,23 @@ impl Catalog {
         Ok(bytes)
     }
 
-    /// Every face of the family `family` names ([`Catalog::family`]) with its data. The first
-    /// call reads the family's files; calls for the same family on other threads wait for it and
+    /// Every face of the family `family` names with its data. A full, PostScript or instance
+    /// name can also select its family's files. The first call reads the family's files; calls
+    /// for the same family on other threads wait for it and
     /// share the result, while other families load at the same time. Faces whose files can't be
     /// read are left out. After a rescan, the next call reads the files again.
     pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
-        let Some(name) = self.family(family) else { return Arc::from([]) };
+        let Some(name) = self.family(family).or_else(|| {
+            let index = self.snapshot();
+            let aliases = index.aliases.get(&norm(family))?;
+            // Legacy family/style pairs keep the existing per-face load path in callers.
+            if aliases.iter().any(|alias| matches!(alias, Alias::Legacy(..))) {
+                return None;
+            }
+            Some(index.face(Index::named_face(aliases)?)?.info.family.clone())
+        }) else {
+            return Arc::from([]);
+        };
         let cell = Arc::clone(lock(&self.loaded).entry(name.to_ascii_lowercase()).or_default());
         Arc::clone(
             cell.get_or_init(|| self.styles(&name).into_iter().filter_map(|info| Some(LoadedFace { data: self.load(&info).ok()?, info })).collect()),
